@@ -29,11 +29,12 @@ label{display:block;font-weight:600;margin:15px 0 8px}input:not([type=file]),tex
 <section class="panel">
 <h2>01 · Формат стикера</h2>
 <div class="formats" id="formats"></div>
+<label>Вид этикетки<select id="layout" style="display:block;width:100%;margin-top:7px;padding:12px;border:1px solid #dcd6e6;border-radius:10px;font:inherit"><option value="old">Первая — QR и штрихкод слева</option><option value="new">Новая — WB и штрихкоды по бокам</option></select></label>
 <div class="dims" id="dims" hidden style="display:none"><label>Ширина, мм<input id="width" type="number" min="30" max="120" value="58"></label><label>Высота, мм<input id="height" type="number" min="25" max="120" value="40"></label></div>
 <h2 style="margin-top:28px">02 · Данные</h2>
 
 <label>Штрихкоды<textarea id="codes" rows="6" placeholder="Один код на строку">123456787289</textarea></label>
-<p class="muted">По одному на строку или через запятую. До 150 кодов.</p>
+<p class="muted">По одному на строку или через запятую. До 150 кодов. Длина ограничена вместимостью QR. Длинные коды могут плохо сканироваться на маленькой этикетке.</p>
 <label class="upload">Загрузить CSV / TXT<input id="file" type="file" accept=".csv,.txt,text/plain,text/csv"></label>
 <p class="muted" id="filename"></p>
 </section>
@@ -157,20 +158,76 @@ function read(){
   const codes=$("codes").value.split(/[,;\r\n]+/).map(x=>x.trim()).filter(Boolean);
   if(!Number.isFinite(w)||!Number.isFinite(h)||w<30||w>120||h<25||h>120)throw Error("Размер должен быть 30–120 × 25–120 мм.");
   if(!codes.length||codes.length>150)throw Error("Укажите от 1 до 150 кодов.");
-  if(codes.some(c=>!/^\d{12}$/.test(c)))throw Error("Каждый штрихкод должен содержать ровно 12 цифр.");
-  return {w,h,codes};
+  if(codes.some(c=>!/^[0-9]+$/.test(c)))throw Error("Коды должны содержать только цифры.");
+  return {w,h,codes,layout:$("layout").value};
 }
 // Draw at 12 pixels per millimetre. All elements share the same physical layout.
-function render(code,{w,h}){
+function render(code,{w,h,layout}){
   const scale=12,canvas=document.createElement("canvas");
   canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
   const ctx=canvas.getContext("2d");ctx.scale(scale,scale);ctx.fillStyle="white";ctx.fillRect(0,0,w,h);
-  const side=Math.min(w,h);ctx.translate((w-side)/2,(h-side)/2);w=side;h=side;
+  const side=Math.min(w,h);
+  if(layout==="new"){
+    if(w>h){ctx.translate(w,0);ctx.rotate(Math.PI/2);[w,h]=[h,w];}
+  }else{
+    ctx.translate((w-side)/2,(h-side)/2);w=side;h=side;
+  }
   const m=Math.max(1,Math.min(w,h)*.045),gap=m*.55;
   const small=Math.min(w*.17,h*.21);
   const qr=document.createElement("canvas"),bar=document.createElement("canvas");
-  bwipjs.toCanvas(qr,{bcid:"qrcode",text:code,scale:6,padding:4,backgroundcolor:"FFFFFF"});
-  bwipjs.toCanvas(bar,{bcid:"code128",text:code,scale:3,height:12,paddingwidth:8,paddingheight:2});
+  bwipjs.toCanvas(qr,{bcid:"qrcode",text:code,scale:6,eclevel:"L",padding:4,backgroundcolor:"FFFFFF"});
+  const patterns=["212222","222122","222221","121223","121322","131222","122213","122312","132212","221213","221312","231212","112232","122132","122231","113222","123122","123221","223211","221132","221231","213212","223112","312131","311222","321122","321221","312212","322112","322211","212123","212321","232121","111323","131123","131321","112313","132113","132311","211313","231113","231311","112133","112331","132131","113123","113321","133121","313121","211331","231131","213113","213311","213131","311123","311321","331121","312113","312311","332111","314111","221411","431111","111224","111422","121124","121421","141122","141221","112214","112412","122114","122411","142112","142211","241211","221114","413111","241112","134111","111242","121142","121241","114212","124112","124211","411212","421112","421211","212141","214121","412121","111143","111341","131141","114113","114311","411113","411311","113141","114131","311141","411131"];
+  const words=[105];let pos=0;
+  for(;pos+1<code.length;pos+=2)words.push(Number(code.slice(pos,pos+2)));
+  if(pos<code.length)words.push(100,code.charCodeAt(pos)-32);
+  const checksum=words.reduce((sum,v,i)=>sum+(i?i*v:v),0)%103;
+  const runs=(words.map(v=>patterns[v]).join("")+patterns[checksum]+"2331112").split("").map(Number);
+  const modules=runs.reduce((a,b)=>a+b,0)+20;
+  bar.width=Math.min(4096,Math.max(512,modules*3));bar.height=120;
+  const bc=bar.getContext("2d");bc.fillStyle="white";bc.fillRect(0,0,bar.width,bar.height);
+  bc.fillStyle="black";let cursor=10;
+  runs.forEach((n,i)=>{
+    const x=Math.round(cursor*bar.width/modules);
+    cursor+=n;
+    if(i%2===0)bc.fillRect(x,0,Math.round(cursor*bar.width/modules)-x,bar.height);
+  });
+  if(layout==="new"){
+    // Portrait composition, centered inside the selected physical label.
+    const cw=w,ch=h;
+    ctx.save();
+    const pad=cw*.025,corner=cw*.22,edge=cw*.15;
+    const midX=edge+pad,midW=cw-2*(edge+pad);
+    const topH=ch*.22,botY=ch*.78;
+    const q=Math.min(midW,botY-topH-2*pad);
+    const cy=topH+(botY-topH-q)/2;
+    const cornerSize=Math.min(corner,topH-2*pad);
+    ctx.imageSmoothingEnabled=false;
+    for(const x of [pad,cw-pad-cornerSize]){
+      ctx.drawImage(qr,x,pad,cornerSize,cornerSize);
+      ctx.drawImage(qr,x,ch-pad-cornerSize,cornerSize,cornerSize);
+    }
+    ctx.drawImage(qr,(cw-q)/2,cy,q,q);
+    const bh=botY-topH-2*pad;
+    for(const x of [pad,cw-pad-edge]){
+      ctx.save();ctx.translate(x,topH+pad+bh);ctx.rotate(-Math.PI/2);
+      ctx.drawImage(bar,0,0,bh,edge);ctx.restore();
+    }
+    ctx.imageSmoothingEnabled=true;ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillStyle="#cb1240";ctx.font="bold "+(topH*.67)+"px Arial, sans-serif";
+    ctx.fillText("wb",cw/2,topH*.5);
+    ctx.fillStyle="black";
+    const prefix=code.slice(0,-4),last=code.slice(-4),space=cw-2*(pad+cornerSize+pad);
+    function fit(text,size,weight,y){
+      ctx.font=weight+" "+size+"px Arial, sans-serif";
+      const width=ctx.measureText(text).width;
+      if(width>space)size*=space/width;
+      ctx.font=weight+" "+size+"px Arial, sans-serif";
+      ctx.fillText(text,cw/2,y);
+    }
+    fit(prefix,ch*.085,"500",botY+(ch-botY)*.29);
+    fit(last,ch*.105,"bold",botY+(ch-botY)*.75);
+    ctx.restore();return canvas;
+  }
   const left=small, bottomY=h-m-small, big=Math.min(w-m-(m+left+gap),h-2*m-small-gap);
   const bigX=w-m-big, barY=m+small+gap, barH=bottomY-gap-barY;
   ctx.imageSmoothingEnabled=false;
@@ -208,7 +265,7 @@ function refresh(){
     current=data;$("print").disabled=$("pdf").disabled=working;
   }catch(e){$("error").textContent=e.message;}
 }
-let timer;["codes","width","height"].forEach(id=>$(id).addEventListener("input",()=>{
+let timer;["codes","width","height","layout"].forEach(id=>$(id).addEventListener("input",()=>{
   current=null;$("print").disabled=$("pdf").disabled=true;clearTimeout(timer);timer=setTimeout(refresh,200);
 }));
 $("file").onchange=async e=>{
@@ -297,6 +354,7 @@ SOFTWARE.
 -->
 </body>
 </html>
+
 
 
 
